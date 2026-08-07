@@ -1270,6 +1270,7 @@ static int fsl_esdhc_init(struct fsl_esdhc_priv *priv,
 		 * UHS doesn't have explicit ESDHC flags, so if it's
 		 * not supported, disable it in config.
 		 */
+		#if 0
 		if (CONFIG_IS_ENABLED(MMC_UHS_SUPPORT))
 			cfg->host_caps |= UHS_CAPS;
 
@@ -1287,6 +1288,7 @@ static int fsl_esdhc_init(struct fsl_esdhc_priv *priv,
 			if (priv->flags & ESDHC_FLAG_HS400_ES)
 				cfg->host_caps |= MMC_CAP(MMC_HS_400_ES);
 		}
+		#endif
 	}
 	return 0;
 }
