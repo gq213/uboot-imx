@@ -3,7 +3,7 @@
  * Copyright 2019 NXP
  *
  */
-#include <common.h>
+
 #include <dm.h>
 #include <dm/device_compat.h>
 #include <env.h>
@@ -22,7 +22,7 @@
 #include <video_link.h>
 #include <clk.h>
 
-#include <asm/arch/sci/sci.h>
+#include <firmware/imx/sci/sci.h>
 #include <imxdpuv1.h>
 #include <imxdpuv1_registers.h>
 #include <imxdpuv1_events.h>

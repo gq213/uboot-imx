@@ -8,12 +8,9 @@
 
 #include "lx2160a_common.h"
 
-/* RTC */
-#define CFG_SYS_RTC_BUS_NUM		4
-
-/* MAC/PHY configuration */
-#define AQR113C_PHY_ADDR1      0x0
-#define AQR113C_PHY_ADDR2      0x08
+#if defined(CONFIG_FSL_MC_ENET)
+#define AQR113C_PHY_ADDR1		0x0
+#define AQR113C_PHY_ADDR2		0x08
 
 #define INPHI_PHY_ADDR1		0x0
 #ifdef CONFIG_SD_BOOT
@@ -25,6 +22,7 @@
 
 #define RGMII_PHY_ADDR1		0x01
 #define RGMII_PHY_ADDR2		0x02
+#endif
 
 /* EMC2305 */
 #define I2C_MUX_CH_EMC2305		0x09
@@ -34,6 +32,11 @@
 
 /* Initial environment variables */
 #define CFG_EXTRA_ENV_SETTINGS		\
+	"board=lx2160ardb\0"		\
+	"fdtfile=fsl-lx2160a-rdb.dtb\0"			\
+	"image=Image\0"				\
+	"extra_bootargs=pci=pcie_bus_perf\0"	\
+	"console_dbg=earlycon=pl011,mmio32,0x21c0000\0"		\
 	EXTRA_ENV_SETTINGS			\
 	"boot_scripts=lx2160ardb_boot.scr\0"	\
 	"boot_script_hdr=hdr_lx2160ardb_bs.out\0"	\

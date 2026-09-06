@@ -7,15 +7,16 @@
 
 #define LOG_CATEGORY UCLASS_CLK
 
-#include <common.h>
 #include <clk-uclass.h>
 #include <div64.h>
 #include <dm.h>
 #include <log.h>
 #include <linux/err.h>
+#include <dm/device-internal.h>
 
 struct clk_fixed_factor {
 	struct clk parent;
+	struct clk clk;
 	unsigned int div;
 	unsigned int mult;
 };
@@ -53,6 +54,24 @@ static int clk_fixed_factor_of_to_plat(struct udevice *dev)
 
 		ff->div = dev_read_u32_default(dev, "clock-div", 1);
 		ff->mult = dev_read_u32_default(dev, "clock-mult", 1);
+
+		dev_set_uclass_priv(dev, &ff->clk);
+
+		ff->clk.dev = dev;
+		ff->clk.enable_count = 0;
+	}
+
+	return 0;
+}
+
+static int clk_fixed_factor_bind(struct udevice *dev)
+{
+	if (CONFIG_IS_ENABLED(OF_REAL)) {
+		const char *clk_name;
+
+		clk_name = dev_read_string(dev, "clock-output-names");
+		if (clk_name)
+			device_set_name(dev, clk_name);
 	}
 
 	return 0;
@@ -71,5 +90,6 @@ U_BOOT_DRIVER(clk_fixed_factor) = {
 	.of_match = clk_fixed_factor_match,
 	.of_to_plat = clk_fixed_factor_of_to_plat,
 	.plat_auto	= sizeof(struct clk_fixed_factor),
+	.bind = clk_fixed_factor_bind,
 	.ops = &clk_fixed_factor_ops,
 };

@@ -5,6 +5,24 @@
 
 #include "imx8mn-evk-u-boot.dtsi"
 
+&dsi_host {
+	status = "disabled";
+};
+
+&{/rm67199_panel} {
+	status = "disabled";
+};
+
+&lcdif {
+	status = "disabled";
+};
+
+&mipi_dsi {
+	status = "disabled";
+};
+
+#include "imx8mn-sec-def.h"
+
 / {
 	mcu_rdc {
 		compatible = "imx8m,mcu_rdc";

@@ -5,7 +5,7 @@
  * Peng Fan <peng.fan@nxp.com>
  */
 
-#include <common.h>
+#include <config.h>
 #include <cpu_func.h>
 #include <init.h>
 #include <log.h>
@@ -19,25 +19,27 @@
 #include <asm/mach-imx/boot_mode.h>
 #include <asm/mach-imx/syscounter.h>
 #include <asm/armv8/mmu.h>
+#include <dm/device.h>
+#include <dm/device_compat.h>
 #include <dm/uclass.h>
 #include <env.h>
 #include <env_internal.h>
 #include <errno.h>
 #include <fdt_support.h>
+#include <imx_thermal.h>
 #include <linux/bitops.h>
+#include <linux/bitfield.h>
+#include <linux/delay.h>
+#include <thermal.h>
 #include <asm/setup.h>
 #include <asm/bootm.h>
 #include <asm/arch-imx/cpu.h>
 #include <asm/mach-imx/ele_api.h>
-#include <asm/mach-imx/optee.h>
-#include <linux/delay.h>
 #include <fuse.h>
-#include <imx_thermal.h>
-#include <thermal.h>
-#include <imx_sip.h>
-#include <linux/arm-smccc.h>
 #include <asm/arch/ddr.h>
+#include <asm/mach-imx/optee.h>
 
+#include <dt-bindings/clock/imx93-clock.h>
 DECLARE_GLOBAL_DATA_PTR;
 
 struct rom_api *g_rom_api = (struct rom_api *)0x1980;
@@ -60,11 +62,17 @@ void disconnect_from_pc(void)
 	return;
 }
 
-#ifdef CONFIG_ENV_IS_IN_MMC
+#if CONFIG_IS_ENABLED(ENV_IS_IN_MMC) || CONFIG_IS_ENABLED(ENV_IS_NOWHERE)
 __weak int board_mmc_get_env_dev(int devno)
 {
 	return devno;
 }
+
+#ifdef CONFIG_ENV_MMC_DEVICE_INDEX
+#define IMX9_MMC_ENV_DEV CONFIG_ENV_MMC_DEVICE_INDEX
+#else
+#define IMX9_MMC_ENV_DEV 0
+#endif
 
 int mmc_get_env_dev(void)
 {
@@ -77,7 +85,7 @@ int mmc_get_env_dev(void)
 
 	if (ret != ROM_API_OKAY) {
 		puts("ROMAPI: failure at query_boot_info\n");
-		return CONFIG_SYS_MMC_ENV_DEV;
+		return IMX9_MMC_ENV_DEV;
 	}
 
 	boot_type = boot >> 16;
@@ -87,7 +95,7 @@ int mmc_get_env_dev(void)
 
 	/* If not boot from sd/mmc, use default value */
 	if (boot_type != BOOT_TYPE_SD && boot_type != BOOT_TYPE_MMC)
-		return env_get_ulong("mmcdev", 10, CONFIG_SYS_MMC_ENV_DEV);
+		return env_get_ulong("mmcdev", 10, IMX9_MMC_ENV_DEV);
 
 	return board_mmc_get_env_dev(boot_instance);
 }
@@ -108,23 +116,45 @@ int board_usb_gadget_port_auto(void)
 }
 #endif
 
+/*
+ * SPEED_GRADE[5:4]    SPEED_GRADE[3:0]    MHz
+ * xx                  0000                2300
+ * xx                  0001                2200
+ * xx                  0010                2100
+ * xx                  0011                2000
+ * xx                  0100                1900
+ * xx                  0101                1800
+ * xx                  0110                1700
+ * xx                  0111                1600
+ * xx                  1000                1500
+ * xx                  1001                1400
+ * xx                  1010                1300
+ * xx                  1011                1200
+ * xx                  1100                1100
+ * xx                  1101                1000
+ * xx                  1110                900
+ * xx                  1111                800
+ */
 u32 get_cpu_speed_grade_hz(void)
 {
-	u32 speed, max_speed;
 	int ret;
+	u32 bank, word, speed, max_speed;
 	u32 val;
-	ret = fuse_read(2, 3, &val);
+
+	bank = HW_CFG1 / NUM_WORDS_PER_BANK;
+	word = HW_CFG1 % NUM_WORDS_PER_BANK;
+	ret = fuse_read(bank, word, &val);
 	if (ret)
 		val = 0; /* If read fuse failed, return as blank fuse */
 
-	val >>= 6;
-	val &= 0xf;
+	val = FIELD_GET(SPEED_GRADING_MASK, val) & 0xF;
 
-	max_speed = 2300000000;
-	speed = max_speed - val * 100000000;
+	speed = MHZ(2300) - val * MHZ(100);
 
 	if (is_imx93())
-		max_speed = 1700000000;
+		max_speed = MHZ(1700);
+	else if (is_imx91())
+		max_speed = MHZ(1400);
 
 	/* In case the fuse of speed grade not programmed */
 	if (speed > max_speed)
@@ -133,16 +163,24 @@ u32 get_cpu_speed_grade_hz(void)
 	return speed;
 }
 
+/*
+ * `00` - Consumer 0C to 95C
+ * `01` - Ext. Consumer -20C to 105C
+ * `10` - Industrial -40C to 105C
+ * `11` - Automotive -40C to 125C
+ */
 u32 get_cpu_temp_grade(int *minc, int *maxc)
 {
 	int ret;
-	u32 val;
-	ret = fuse_read(2, 3, &val);
+	u32 bank, word, val;
+
+	bank = HW_CFG1 / NUM_WORDS_PER_BANK;
+	word = HW_CFG1 % NUM_WORDS_PER_BANK;
+	ret = fuse_read(bank, word, &val);
 	if (ret)
 		val = 0; /* If read fuse failed, return as blank fuse */
 
-	val >>= 4;
-	val &= 0x3;
+	val = FIELD_GET(MARKETING_GRADING_MASK, val);
 
 	if (minc && maxc) {
 		if (val == TEMP_AUTOMOTIVE) {
@@ -152,7 +190,7 @@ u32 get_cpu_temp_grade(int *minc, int *maxc)
 			*minc = -40;
 			*maxc = 105;
 		} else if (val == TEMP_EXTCOMMERCIAL) {
-			if (is_imx93()){
+			if (is_imx93()) {
 				/* imx93 only has extended industrial*/
 				*minc = -40;
 				*maxc = 125;
@@ -177,35 +215,33 @@ static void set_cpu_info(struct ele_get_info_data *info)
 
 static u32 get_cpu_variant_type(u32 type)
 {
-	u32 val, val2;
+	u32 bank, word, val, val2;
 	int ret;
-	ret = fuse_read(2, 3, &val);
+
+	bank = HW_CFG1 / NUM_WORDS_PER_BANK;
+	word = HW_CFG1 % NUM_WORDS_PER_BANK;
+	ret = fuse_read(bank, word, &val);
 	if (ret)
 		val = 0; /* If read fuse failed, return as blank fuse */
 
-	ret = fuse_read(2, 4, &val2);
+	bank = HW_CFG2 / NUM_WORDS_PER_BANK;
+	word = HW_CFG2 % NUM_WORDS_PER_BANK;
+	ret = fuse_read(bank, word, &val2);
 	if (ret)
 		val2 = 0; /* If read fuse failed, return as blank fuse */
 
 	bool npu_disable = !!(val & BIT(13));
 	bool core1_disable = !!(val & BIT(15));
 	u32 pack_9x9_fused = BIT(4) | BIT(5) | BIT(17) | BIT(19) | BIT(24);
-	u32 phantom_fused = BIT(10) | BIT(17) | BIT(19) | BIT(24);
-	u32 phantom_9x9_fused = BIT(4) | BIT(5);
-	u32 can_fused = BIT(28) | BIT(29) | BIT(30) | BIT(31);
-	bool enet2_disable = !!(val2 & BIT(6));
+	u32 speed = (val & GENMASK(11, 6)) >> 6;
 
-	/* For iMX91P */
-	if (((val2 & phantom_fused) == phantom_fused)
-		&& npu_disable && core1_disable) {
-		type = MXC_CPU_IMX91P3;
+	/* For iMX91 */
+	if (type == MXC_CPU_IMX91) {
+		if ((val2 & pack_9x9_fused) == pack_9x9_fused)
+			type = MXC_CPU_IMX9111;
 
-		if ((val2 & phantom_9x9_fused) == phantom_9x9_fused) {
-			type = MXC_CPU_IMX91P1;
-
-			if ((val & can_fused) == can_fused && enet2_disable)
-				type = MXC_CPU_IMX91P0;
-		}
+		if (speed == 0xf) /* 800Mhz arm */
+			type += 1;
 
 		return type;
 	}
@@ -230,8 +266,14 @@ static u32 get_cpu_variant_type(u32 type)
 u32 get_cpu_rev(void)
 {
 	u32 rev = (gd->arch.soc_rev >> 24) - 0xa0;
+	u32 type;
 
-	return (get_cpu_variant_type(MXC_CPU_IMX93) << 12) |
+	if ((gd->arch.soc_rev & 0xFFFF) == 0x9300)
+		type = MXC_CPU_IMX93;
+	else
+		type = MXC_CPU_IMX91;
+
+	return (get_cpu_variant_type(type) << 12) |
 		(CHIP_REV_1_0 + rev);
 }
 
@@ -268,6 +310,12 @@ void init_wdog(void)
 	disable_wdog((void __iomem *)WDG5_BASE_ADDR);
 }
 
+#if IS_ENABLED(CONFIG_IMX93)
+#define OCRAM_NONSECURE_SIZE 0x60000UL /* iMX93 384KB */
+#else
+#define OCRAM_NONSECURE_SIZE 0x18000UL /* iMX91 96KB */
+#endif
+
 static struct mm_region imx93_mem_map[] = {
 	{
 		/* ROM */
@@ -288,7 +336,7 @@ static struct mm_region imx93_mem_map[] = {
 		/* OCRAM */
 		.virt = 0x20480000UL,
 		.phys = 0x20480000UL,
-		.size = 0xA0000UL,
+		.size = OCRAM_NONSECURE_SIZE,
 		.attrs = PTE_BLOCK_MEMTYPE(MT_NORMAL) |
 			 PTE_BLOCK_OUTER_SHARE
 	}, {
@@ -303,7 +351,7 @@ static struct mm_region imx93_mem_map[] = {
 		/* Flexible Serial Peripheral Interface */
 		.virt = 0x28000000UL,
 		.phys = 0x28000000UL,
-		.size = 0x30000000UL,
+		.size = 0x08000000UL,
 		.attrs = PTE_BLOCK_MEMTYPE(MT_DEVICE_NGNRNE) |
 			 PTE_BLOCK_NON_SHARE |
 			 PTE_BLOCK_PXN | PTE_BLOCK_UXN
@@ -371,8 +419,8 @@ void enable_caches(void)
 	dcache_enable();
 }
 
-__weak int board_phys_sdram_size(phys_size_t *size){
-
+__weak int board_phys_sdram_size(phys_size_t *size)
+{
 	phys_size_t start, end;
 	phys_size_t val;
 
@@ -406,7 +454,7 @@ int dram_init(void)
 		return ret;
 
 	/* rom_pointer[1] contains the size of TEE occupies */
-	if (rom_pointer[1])
+	if (!IS_ENABLED(CONFIG_XPL_BUILD) && rom_pointer[1])
 		gd->ram_size = sdram_size - rom_pointer[1];
 	else
 		gd->ram_size = sdram_size;
@@ -435,7 +483,7 @@ int dram_init_banksize(void)
 	}
 
 	gd->bd->bi_dram[bank].start = PHYS_SDRAM;
-	if (rom_pointer[1]) {
+	if (!IS_ENABLED(CONFIG_XPL_BUILD) && rom_pointer[1]) {
 		phys_addr_t optee_start = (phys_addr_t)rom_pointer[0];
 		phys_size_t optee_size = (size_t)rom_pointer[1];
 
@@ -471,17 +519,17 @@ phys_size_t get_effective_memsize(void)
 	int ret;
 	phys_size_t sdram_size;
 	phys_size_t sdram_b1_size;
+
 	ret = board_phys_sdram_size(&sdram_size);
 	if (!ret) {
 		/* Bank 1 can't cross over 4GB space */
-		if (sdram_size > 0x80000000) {
+		if (sdram_size > 0x80000000)
 			sdram_b1_size = 0x80000000;
-		} else {
+		else
 			sdram_b1_size = sdram_size;
-		}
 
-		if (rom_pointer[1]) {
-			/* We will relocate u-boot to Top of dram1. Tee position has two cases:
+		if (!IS_ENABLED(CONFIG_XPL_BUILD) && rom_pointer[1]) {
+			/* We will relocate u-boot to top of dram1. TEE position has two cases:
 			 * 1. At the top of dram1,  Then return the size removed optee size.
 			 * 2. In the middle of dram1, return the size of dram1.
 			 */
@@ -494,7 +542,6 @@ phys_size_t get_effective_memsize(void)
 		return PHYS_SDRAM_SIZE;
 	}
 }
-
 
 void imx_get_mac_from_fuse(int dev_id, unsigned char *mac)
 {
@@ -526,7 +573,7 @@ void imx_get_mac_from_fuse(int dev_id, unsigned char *mac)
 		if (ret)
 			goto err;
 
-		if (is_soc_rev(CHIP_REV_1_0)) {
+		if (is_imx93() && is_soc_rev(CHIP_REV_1_0)) {
 			mac[0] = val[1] >> 24;
 			mac[1] = val[1] >> 16;
 			mac[2] = val[0] >> 24;
@@ -551,148 +598,14 @@ err:
 	printf("%s: fuse read err: %d\n", __func__, ret);
 }
 
-const char *get_imx_type(u32 imxtype)
-{
-	switch (imxtype) {
-	case MXC_CPU_IMX93:
-		return "93(52)";/* iMX93 Dual core with NPU */
-	case MXC_CPU_IMX9351:
-		return "93(51)";/* iMX93 Single core with NPU */
-	case MXC_CPU_IMX9332:
-		return "93(32)";/* iMX93 Dual core without NPU */
-	case MXC_CPU_IMX9331:
-		return "93(31)";/* iMX93 Single core without NPU */
-	case MXC_CPU_IMX9322:
-		return "93(22)";/* iMX93 9x9 Dual core  */
-	case MXC_CPU_IMX9321:
-		return "93(21)";/* iMX93 9x9 Single core  */
-	case MXC_CPU_IMX9312:
-		return "93(12)";/* iMX93 9x9 Dual core without NPU */
-	case MXC_CPU_IMX9311:
-		return "93(11)";/* iMX93 9x9 Single core without NPU */
-	case MXC_CPU_IMX9302:
-		return "93(02)";/* iMX93 900Mhz Low performance Dual core without NPU */
-	case MXC_CPU_IMX9301:
-		return "93(01)";/* iMX93 900Mhz Low performance Single core without NPU */
-	case MXC_CPU_IMX91P3:
-		return "91P(31)";/* iMX91P 11x11 Full feature */
-	case MXC_CPU_IMX91P1:
-		return "91P(11)";/* iMX91P 9x9 Reduced feature */
-	case MXC_CPU_IMX91P0:
-		return "91P(01)";/* iMX91P 9x9 Specific feature */
-	default:
-		return "??";
-	}
-}
-
-#define SRC_SRSR_RESET_CAUSE_NUM 16
-const char *reset_cause[SRC_SRSR_RESET_CAUSE_NUM] = {
-	"POR ",
-	"JTAG ",
-	"IPP USER ",
-	"WDOG1 ",
-	"WDOG2 ",
-	"WDOG3 ",
-	"WDOG4 ",
-	"WDOG5 ",
-	"TEMPSENSE ",
-	"CSU ",
-	"JTAG_SW ",
-	"M33_REQ ",
-	"M33_LOCKUP "
-	"UNK ",
-	"UNK ",
-	"UNK ",
-};
-
-static void save_reset_cause(void)
-{
-	struct src_general_regs *src = (struct src_general_regs *)SRC_GLOBAL_RBASE;
-	u32 srsr = readl(&src->srsr);
-	writel(srsr, &src->srsr); /* clear srsr in sec mode */
-
-	/* Save value to GPR1 to pass to nonsecure */
-	writel(srsr, &src->gpr[0]);
-}
-
-static const char *get_reset_cause(u32 *srsr_ret)
-{
-	struct src_general_regs *src = (struct src_general_regs *)SRC_GLOBAL_RBASE;
-	u32 srsr;
-	u32 i;
-
-	srsr = readl(&src->gpr[0]);
-	if (srsr_ret)
-		*srsr_ret = srsr;
-
-	for (i = SRC_SRSR_RESET_CAUSE_NUM; i > 0; i--) {
-		if (srsr & (1 << (i - 1)))
-			return reset_cause[i - 1];
-	}
-
-	return "unknown reset";
-}
-
 int print_cpuinfo(void)
 {
-	u32 cpurev, max_freq;
-	int minc, maxc;
-	u32 ssrs_ret;
+	u32 cpurev;
 
 	cpurev = get_cpu_rev();
 
-	printf("CPU:   i.MX%s rev%d.%d",
-		get_imx_type((cpurev & 0x1FF000) >> 12),
-		(cpurev & 0x000F0) >> 4, (cpurev & 0x0000F) >> 0);
-
-	max_freq = get_cpu_speed_grade_hz();
-	if (!max_freq || max_freq == mxc_get_clock(MXC_ARM_CLK)) {
-		printf(" at %dMHz\n", mxc_get_clock(MXC_ARM_CLK) / 1000000);
-	} else {
-		printf(" %d MHz (running at %d MHz)\n", max_freq / 1000000,
-		       mxc_get_clock(MXC_ARM_CLK) / 1000000);
-	}
-
-	puts("CPU:   ");
-	switch (get_cpu_temp_grade(&minc, &maxc)) {
-	case TEMP_AUTOMOTIVE:
-		puts("Automotive temperature grade ");
-		break;
-	case TEMP_INDUSTRIAL:
-		puts("Industrial temperature grade ");
-		break;
-	case TEMP_EXTCOMMERCIAL:
-		if (is_imx93())
-			puts("Extended Industrial temperature grade ");
-		else
-			puts("Extended Consumer temperature grade ");
-		break;
-	default:
-		puts("Consumer temperature grade ");
-		break;
-	}
-	printf("(%dC to %dC)", minc, maxc);
-
-#if defined(CONFIG_IMX_TMU)
-	struct udevice *udev;
-	int ret, temp;
-
-	ret = uclass_get_device_by_name(UCLASS_THERMAL, "cpu-thermal", &udev);
-	if (!ret) {
-		ret = thermal_get_temp(udev, &temp);
-
-		if (!ret)
-			printf(" at %dC", temp);
-		else
-			debug(" - invalid sensor data\n");
-	} else {
-		debug(" - invalid sensor device\n");
-	}
-#endif
-	puts("\n");
-
-	printf("Reset cause: %s", get_reset_cause(&ssrs_ret));
-	printf("(0x%x)\n", ssrs_ret);
+	printf("CPU:   i.MX%s rev%d.%d\n", is_imx93() ? "93" : "91",
+	       (cpurev & 0x000F0) >> 4, (cpurev & 0x0000F) >> 0);
 
 	return 0;
 }
@@ -704,11 +617,11 @@ void build_info(void)
 
 	printf("\nBuildInfo:\n");
 
-	ret = ahab_get_fw_status(&status, &res);
+	ret = ele_get_fw_status(&status, &res);
 	if (ret) {
 		printf("  - ELE firmware status failed %d, 0x%x\n", ret, res);
 	} else if ((status & 0xff) == 1) {
-		ret = ahab_get_fw_version(&fw_version, &sha1, &res);
+		ret = ele_get_fw_version(&fw_version, &sha1, &res);
 		if (ret) {
 			printf("  - ELE firmware version failed %d, 0x%x\n", ret, res);
 		} else {
@@ -755,35 +668,6 @@ static int delete_fdt_nodes(void *blob, const char *const nodes_path[], int size
 	return 0;
 }
 
-static int disable_eqos_nodes(void *blob)
-{
-	static const char * const nodes_path_eqos[] = {
-		"/soc@0/bus@42800000/ethernet@428a0000"
-	};
-
-	return delete_fdt_nodes(blob, nodes_path_eqos, ARRAY_SIZE(nodes_path_eqos));
-}
-
-static int disable_flexcan_nodes(void *blob)
-{
-	static const char * const nodes_path_flexcan[] = {
-		"/soc@0/bus@44000000/can@443a0000",
-		"/soc@0/bus@42000000/can@425b0000"
-	};
-
-	return delete_fdt_nodes(blob, nodes_path_flexcan, ARRAY_SIZE(nodes_path_flexcan));
-}
-
-static int disable_parallel_display_nodes(void *blob)
-{
-	static const char * const nodes_path_display[] = {
-		"/soc@0/system-controller@4ac10000/dpi",
-		"/soc@0/lcd-controller@4ae30000"
-	};
-
-	return delete_fdt_nodes(blob, nodes_path_display, ARRAY_SIZE(nodes_path_display));
-}
-
 static int disable_npu_nodes(void *blob)
 {
 	static const char * const nodes_path_npu[] = {
@@ -794,84 +678,22 @@ static int disable_npu_nodes(void *blob)
 	return delete_fdt_nodes(blob, nodes_path_npu, ARRAY_SIZE(nodes_path_npu));
 }
 
-static void disable_thermal_cpu_nodes(void *blob, u32 disabled_cores)
-{
-	static const char * const thermal_path[] = {
-		"/thermal-zones/cpu-thermal/cooling-maps/map0"
-	};
-
-	int nodeoff, cnt, i, ret, j;
-	u32 cooling_dev[6];
-
-	for (i = 0; i < ARRAY_SIZE(thermal_path); i++) {
-		nodeoff = fdt_path_offset(blob, thermal_path[i]);
-		if (nodeoff < 0)
-			continue; /* Not found, skip it */
-
-		cnt = fdtdec_get_int_array_count(blob, nodeoff, "cooling-device", cooling_dev, 6);
-		if (cnt < 0)
-			continue;
-
-		if (cnt != 6)
-			printf("Warning: %s, cooling-device count %d\n", thermal_path[i], cnt);
-
-		for (j = 0; j < cnt; j++)
-			cooling_dev[j] = cpu_to_fdt32(cooling_dev[j]);
-
-		ret = fdt_setprop(blob, nodeoff, "cooling-device", &cooling_dev,
-				  sizeof(u32) * (6 - disabled_cores * 3));
-		if (ret < 0) {
-			printf("Warning: %s, cooling-device setprop failed %d\n",
-			       thermal_path[i], ret);
-			continue;
-		}
-
-		printf("Update node %s, cooling-device prop\n", thermal_path[i]);
-	}
-}
-
-static int disable_cpu_nodes(void *blob, u32 disabled_cores)
-{
-	u32 i = 0;
-	int rc;
-	int nodeoff;
-	char nodes_path[32];
-
-	for (i = 1; i <= disabled_cores; i++) {
-
-		sprintf(nodes_path, "/cpus/cpu@%u00", i);
-
-		nodeoff = fdt_path_offset(blob, nodes_path);
-		if (nodeoff < 0)
-			continue; /* Not found, skip it */
-
-		debug("Found %s node\n", nodes_path);
-
-		rc = fdt_del_node(blob, nodeoff);
-		if (rc < 0) {
-			printf("Unable to delete node %s, err=%s\n",
-			       nodes_path, fdt_strerror(rc));
-		} else {
-			printf("Delete node %s\n", nodes_path);
-		}
-	}
-
-	disable_thermal_cpu_nodes(blob, disabled_cores);
-
-	return 0;
-}
-
 struct low_drive_freq_entry {
 	const char *node_path;
 	u32 clk;
 	u32 new_rate;
+	u32 new_parent;
 };
 
-static int low_drive_fdt_fix_clock(void *fdt, int node_off, u32 clk_index, u32 new_rate)
+static int low_drive_fdt_fix_clock(void *fdt, int node_off, u32 clk_index,
+				   u32 new_rate, u32 new_parent)
 {
 #define MAX_ASSIGNED_CLKS 8
 	int cnt, j;
+	int cnt_parent;
+	int ret;
 	u32 assignedclks[MAX_ASSIGNED_CLKS]; /* max 8 clocks*/
+	u32 assignedparentclks[MAX_ASSIGNED_CLKS * 2] = {0};
 
 	cnt = fdtdec_get_int_array_count(fdt, node_off, "assigned-clock-rates",
 		assignedclks, MAX_ASSIGNED_CLKS);
@@ -879,28 +701,56 @@ static int low_drive_fdt_fix_clock(void *fdt, int node_off, u32 clk_index, u32 n
 		if (cnt <= clk_index)
 			return -ENOENT;
 
-		if (assignedclks[clk_index] <= new_rate)
-			return 0;
+		cnt_parent = fdtdec_get_int_array_count(fdt, node_off,
+							"assigned-clock-parents",
+							assignedparentclks,
+							MAX_ASSIGNED_CLKS * 2);
+
+		if (cnt_parent <= 0)
+			return -ENOENT;
 
 		assignedclks[clk_index] = new_rate;
+		if (new_parent)
+			assignedparentclks[clk_index * 2 + 1] = new_parent;
 		for (j = 0; j < cnt; j++)
 			assignedclks[j] = cpu_to_fdt32(assignedclks[j]);
+		for (j = 0; j < cnt * 2; j++)
+			assignedparentclks[j] = cpu_to_fdt32(assignedparentclks[j]);
 
-		return fdt_setprop(fdt, node_off, "assigned-clock-rates", &assignedclks, cnt * sizeof(u32));
+		ret = fdt_setprop(fdt, node_off, "assigned-clock-rates",
+				  &assignedclks, cnt * sizeof(u32));
+		if (ret) {
+			printf("setprop rates failed!\r\n");
+			return ret;
+		}
+
+		ret = fdt_setprop(fdt, node_off, "assigned-clock-parents",
+				  &assignedparentclks, cnt * sizeof(u32) * 2);
+		if (ret) {
+			printf("setprop parents failed!\r\n");
+			return ret;
+		}
+
+		return 0;
 	}
 
 	return -ENOENT;
 }
 
-static int low_drive_freq_update(void *blob)
-{
-	int nodeoff, ret;
-	int i;
+#	define MEDIA_AXI_PARENT IMX93_CLK_SYS_PLL_PFD1
+#	define MEDIA_APB_PARENT IMX93_CLK_SYS_PLL_PFD1_DIV2
 
-	/* Update kernel dtb clocks for low drive mode */
+int low_drive_freq_update(void *blob)
+{
+	int nodeoff, ret, i;
+
 	struct low_drive_freq_entry table[] = {
-		{"/soc@0/lcd-controller@4ae30000", 2, 200000000},
-		{"/soc@0/bus@42800000/camera/isi@4ae40000", 0, 200000000},
+		{"/soc@0/lcd-controller@4ae30000", 2, 200000000, MEDIA_AXI_PARENT},
+		{"/soc@0/lcd-controller@4ae30000", 3, 133333334, MEDIA_APB_PARENT},
+		{"/soc@0/bus@42800000/camera/isi@4ae40000", 0, 200000000, MEDIA_AXI_PARENT},
+		{"/soc@0/bus@42800000/camera/isi@4ae40000", 1, 133333334, MEDIA_APB_PARENT},
+		{"/soc@0/bus@42800000/isi@4ae40000", 0, 200000000, MEDIA_AXI_PARENT},
+		{"/soc@0/bus@42800000/isi@4ae40000", 1, 133333334, MEDIA_APB_PARENT},
 		{"/soc@0/bus@42800000/mmc@42850000", 0, 266666667},
 		{"/soc@0/bus@42800000/mmc@42860000", 0, 266666667},
 		{"/soc@0/bus@42800000/mmc@428b0000", 0, 266666667},
@@ -909,9 +759,10 @@ static int low_drive_freq_update(void *blob)
 	for (i = 0; i < ARRAY_SIZE(table); i++) {
 		nodeoff = fdt_path_offset(blob, table[i].node_path);
 		if (nodeoff >= 0) {
-			ret = low_drive_fdt_fix_clock(blob, nodeoff, table[i].clk, table[i].new_rate);
-			if (!ret)
-				printf("%s freq updated\n", table[i].node_path);
+			ret = low_drive_fdt_fix_clock(blob, nodeoff, table[i].clk,
+						      table[i].new_rate, table[i].new_parent);
+			if (ret)
+				printf("freq update failed for %s\n", table[i].node_path);
 		}
 	}
 
@@ -947,8 +798,8 @@ static int disable_lpm(void *blob)
 	return 0;
 }
 
-#ifdef CONFIG_OF_BOARD_FIXUP
-#ifndef CONFIG_SPL_BUILD
+#if defined(CONFIG_OF_BOARD_FIXUP) && !defined(CONFIG_TARGET_PHYCORE_IMX93)
+#ifndef CONFIG_XPL_BUILD
 int board_fix_fdt(void *fdt)
 {
 	/* Update u-boot dtb clocks for low drive mode */
@@ -957,7 +808,8 @@ int board_fix_fdt(void *fdt)
 		int i;
 
 		struct low_drive_freq_entry table[] = {
-			{"/soc@0/lcd-controller@4ae30000", 0, 200000000},
+			{"/soc@0/lcd-controller@4ae30000", 0, 200000000, MEDIA_AXI_PARENT},
+			{"/soc@0/lcd-controller@4ae30000", 1, 133333334, MEDIA_APB_PARENT},
 			{"/soc@0/bus@42800000/mmc@42850000", 0, 266666667},
 			{"/soc@0/bus@42800000/mmc@42860000", 0, 266666667},
 			{"/soc@0/bus@42800000/mmc@428b0000", 0, 266666667},
@@ -966,32 +818,8 @@ int board_fix_fdt(void *fdt)
 		for (i = 0; i < ARRAY_SIZE(table); i++) {
 			nodeoff = fdt_path_offset(fdt, table[i].node_path);
 			if (nodeoff >= 0)
-				low_drive_fdt_fix_clock(fdt, nodeoff, table[i].clk, table[i].new_rate);
-		}
-	}
-
-	if (is_imx91p0()) {
-		int i = 0;
-		int nodeoff, ret;
-		const char *status = "disabled";
-		static const char * const nodes[] = {
-			"/soc@0/bus@42800000/ethernet@428a0000",
-			"/soc@0/system-controller@4ac10000/dpi",
-			"/soc@0/lcd-controller@4ae30000"
-		};
-
-		for (i = 0; i < ARRAY_SIZE(nodes); i++) {
-			nodeoff = fdt_path_offset(fdt, nodes[i]);
-			if (nodeoff > 0) {
-set_status:
-				ret = fdt_setprop(fdt, nodeoff, "status", status,
-						  strlen(status) + 1);
-				if (ret == -FDT_ERR_NOSPACE) {
-					ret = fdt_increase_size(fdt, 512);
-					if (!ret)
-						goto set_status;
-				}
-			}
+				low_drive_fdt_fix_clock(fdt, nodeoff, table[i].clk,
+							table[i].new_rate, table[i].new_parent);
 		}
 	}
 
@@ -1002,18 +830,20 @@ set_status:
 
 int ft_system_setup(void *blob, struct bd_info *bd)
 {
+	static const char * const nodes_path[] = {
+		"/cpus/cpu@0",
+		"/cpus/cpu@100",
+	};
+
+	if (fixup_thermal_trips(blob, "cpu-thermal"))
+		printf("Failed to update cpu-thermal trip(s)");
+
 	if (is_imx9351() || is_imx9331() || is_imx9321() || is_imx9311() || is_imx9301())
-		disable_cpu_nodes(blob, 1);
+		disable_cpu_nodes(blob, nodes_path, 1, 2);
 
 	if (is_imx9332() || is_imx9331() || is_imx9312() || is_imx9311() || is_imx9302() ||
 	    is_imx9301())
 		disable_npu_nodes(blob);
-
-	if (is_imx91p0()) {
-		disable_eqos_nodes(blob);
-		disable_flexcan_nodes(blob);
-		disable_parallel_display_nodes(blob);
-	}
 
 	if (is_voltage_mode(VOLT_LOW_DRIVE)) {
 		low_drive_freq_update(blob);
@@ -1026,17 +856,30 @@ int ft_system_setup(void *blob, struct bd_info *bd)
 #if defined(CONFIG_ENV_VARS_UBOOT_RUNTIME_CONFIG)
 void get_board_serial(struct tag_serialnr *serialnr)
 {
-	printf("UID: 0x%x 0x%x 0x%x 0x%x\n",
-	       gd->arch.uid[0], gd->arch.uid[1], gd->arch.uid[2], gd->arch.uid[3]);
+	printf("UID: %08x%08x%08x%08x\n", __be32_to_cpu(gd->arch.uid[0]),
+	       __be32_to_cpu(gd->arch.uid[1]), __be32_to_cpu(gd->arch.uid[2]),
+	       __be32_to_cpu(gd->arch.uid[3]));
 
-	serialnr->low = gd->arch.uid[0];
-	serialnr->high = gd->arch.uid[3];
+	serialnr->low = __be32_to_cpu(gd->arch.uid[1]);
+	serialnr->high = __be32_to_cpu(gd->arch.uid[0]);
 }
 #endif
 
+static void save_reset_cause(void)
+{
+	struct src_general_regs *src = (struct src_general_regs *)SRC_GLOBAL_RBASE;
+	u32 srsr = readl(&src->srsr);
+
+	/* clear srsr in sec mode */
+	writel(srsr, &src->srsr);
+
+	/* Save value to GPR1 to pass to nonsecure */
+	writel(srsr, &src->gpr[0]);
+}
+
 int arch_cpu_init(void)
 {
-	if (IS_ENABLED(CONFIG_SPL_BUILD)) {
+	if (IS_ENABLED(CONFIG_XPL_BUILD)) {
 		/* Disable wdog */
 		init_wdog();
 
@@ -1051,7 +894,7 @@ int arch_cpu_init(void)
 	return 0;
 }
 
-int imx9_probe_mu(void *ctx, struct event *event)
+int imx9_probe_mu(void)
 {
 	struct udevice *devp;
 	int node, ret;
@@ -1067,7 +910,7 @@ int imx9_probe_mu(void *ctx, struct event *event)
 	if (gd->flags & GD_FLG_RELOC)
 		return 0;
 
-	ret = ahab_get_info(&info, &res);
+	ret = ele_get_info(&info, &res);
 	if (ret)
 		return ret;
 
@@ -1075,11 +918,12 @@ int imx9_probe_mu(void *ctx, struct event *event)
 
 	return 0;
 }
-EVENT_SPY(EVT_DM_POST_INIT, imx9_probe_mu);
+EVENT_SPY_SIMPLE(EVT_DM_POST_INIT_F, imx9_probe_mu);
+EVENT_SPY_SIMPLE(EVT_DM_POST_INIT_R, imx9_probe_mu);
 
 int timer_init(void)
 {
-#ifdef CONFIG_SPL_BUILD
+#ifdef CONFIG_XPL_BUILD
 	struct sctr_regs *sctr = (struct sctr_regs *)SYSCNT_CTRL_BASE_ADDR;
 	unsigned long freq = readl(&sctr->cntfid0);
 
@@ -1096,39 +940,43 @@ int timer_init(void)
 	return 0;
 }
 
-enum env_location env_get_location(enum env_operation op, int prio)
+enum env_location arch_env_get_location(enum env_operation op, int prio)
 {
 	enum boot_device dev = get_boot_device();
-	enum env_location env_loc = ENVL_UNKNOWN;
 
 	if (prio)
-		return env_loc;
+		return ENVL_UNKNOWN;
 
 	switch (dev) {
-#if defined(CONFIG_ENV_IS_IN_SPI_FLASH)
 	case QSPI_BOOT:
-		env_loc = ENVL_SPI_FLASH;
-		break;
-#endif
-#if defined(CONFIG_ENV_IS_IN_MMC)
+		if (CONFIG_IS_ENABLED(ENV_IS_IN_SPI_FLASH))
+			return ENVL_SPI_FLASH;
+		return ENVL_NOWHERE;
+	case FLEXSPI_NAND_BOOT:
+		if (CONFIG_IS_ENABLED(ENV_IS_IN_UBI))
+			return ENVL_UBI;
 	case SD1_BOOT:
 	case SD2_BOOT:
 	case SD3_BOOT:
 	case MMC1_BOOT:
 	case MMC2_BOOT:
 	case MMC3_BOOT:
-	case FLEXSPI_NAND_BOOT:
-		env_loc =  ENVL_MMC;
-		break;
-#endif
+		if (CONFIG_IS_ENABLED(ENV_IS_IN_MMC))
+			return ENVL_MMC;
+		else if (CONFIG_IS_ENABLED(ENV_IS_IN_EXT4))
+			return ENVL_EXT4;
+		else if (CONFIG_IS_ENABLED(ENV_IS_IN_FAT))
+			return ENVL_FAT;
+		return ENVL_NOWHERE;
 	default:
-#if defined(CONFIG_ENV_IS_NOWHERE)
-		env_loc = ENVL_NOWHERE;
-#endif
-		break;
+		if (IS_ENABLED(CONFIG_ENV_IS_NOWHERE))
+			return ENVL_NOWHERE;
+		else if (IS_ENABLED(CONFIG_ENV_IS_IN_SPI_FLASH))
+			return ENVL_SPI_FLASH;
+		else if (IS_ENABLED(CONFIG_ENV_IS_IN_MMC))
+			return ENVL_MMC;
+		return ENVL_UNKNOWN;
 	}
-
-	return env_loc;
 }
 
 static int mix_power_init(enum mix_power_domain pd)
@@ -1146,7 +994,7 @@ static int mix_power_init(enum mix_power_domain pd)
 		mem_id = SRC_MEM_MEDIA;
 		scr = BIT(5);
 
-		/* Enable S400 handshake */
+		/* Enable ELE handshake */
 		struct blk_ctrl_s_aonmix_regs *s_regs =
 			(struct blk_ctrl_s_aonmix_regs *)BLK_CTRL_S_ANOMIX_BASE_ADDR;
 
@@ -1210,7 +1058,7 @@ static int mix_power_init(enum mix_power_domain pd)
 	/* power on */
 	clrbits_le32(&mix_regs->slice_sw_ctrl, BIT(31));
 	val = readl(&mix_regs->func_stat);
-	while (val & SRC_MIX_SLICE_FUNC_STAT_ISO_STAT)
+	while (val & SRC_MIX_SLICE_FUNC_STAT_SSAR_STAT)
 		val = readl(&mix_regs->func_stat);
 
 	return 0;
@@ -1226,7 +1074,9 @@ void disable_isolation(void)
 void soc_power_init(void)
 {
 	mix_power_init(MIX_PD_MEDIAMIX);
-	mix_power_init(MIX_PD_MLMIX);
+
+	if (is_imx93())
+		mix_power_init(MIX_PD_MLMIX);
 
 	disable_isolation();
 }
@@ -1252,7 +1102,7 @@ int m33_prepare(void)
 			(struct blk_ctrl_s_aonmix_regs *)BLK_CTRL_S_ANOMIX_BASE_ADDR;
 	u32 val, i;
 
-	if (is_imx91p3() || is_imx91p1() || is_imx91p0())
+	if (is_imx91())
 		return -ENODEV;
 
 	if (m33_is_rom_kicked())
@@ -1267,7 +1117,7 @@ int m33_prepare(void)
 		val = readl(&mix_regs->func_stat);
 
 	/* Release ELE TROUT */
-	ahab_release_m33_trout();
+	ele_release_m33_trout();
 
 	/* Mask WDOG1 IRQ from A55, we use it for M33 reset */
 	setbits_le32(&s_regs->ca55_irq_mask[1], BIT(6));
@@ -1278,7 +1128,7 @@ int m33_prepare(void)
 	/* Set ELE LP handshake for M33 reset */
 	setbits_le32(&s_regs->lp_handshake[0], BIT(6));
 
-	/* OSCCA enabled, need to reconfigure TRDC for TCM access, otherwise ECC init will raise error */
+	/* OSCCA enabled, reconfigure TRDC for TCM access, otherwise ECC init will raise error */
 	val = readl(BLK_CTRL_NS_ANOMIX_BASE_ADDR + 0x28);
 	if (val & BIT(0)) {
 		trdc_mbc_set_control(0x44270000, 1, 0, 0x6600);
@@ -1296,12 +1146,54 @@ int m33_prepare(void)
 	return 0;
 }
 
+int psci_sysreset_get_status(struct udevice *dev, char *buf, int size)
+{
+	static const char *reset_cause[] = {
+		"POR ",
+		"JTAG ",
+		"IPP USER ",
+		"WDOG1 ",
+		"WDOG2 ",
+		"WDOG3 ",
+		"WDOG4 ",
+		"WDOG5 ",
+		"TEMPSENSE ",
+		"CSU ",
+		"JTAG_SW ",
+		"M33_REQ ",
+		"M33_LOCKUP ",
+		"UNK ",
+		"UNK ",
+		"UNK "
+	};
+
+	struct src_general_regs *src = (struct src_general_regs *)SRC_GLOBAL_RBASE;
+	u32 srsr;
+	u32 i;
+	int res;
+
+	srsr = readl(&src->gpr[0]);
+
+	for (i = ARRAY_SIZE(reset_cause); i > 0; i--) {
+		if (srsr & (BIT(i - 1)))
+			break;
+	}
+
+	res = snprintf(buf, size, "Reset Status: %s\n", i ? reset_cause[i - 1] : "unknown reset");
+	if (res < 0) {
+		dev_err(dev, "Could not write reset status message (err = %d)\n", res);
+		return -EIO;
+	}
+
+	return 0;
+}
+
 enum imx9_soc_voltage_mode soc_target_voltage_mode(void)
 {
 	u32 speed = get_cpu_speed_grade_hz();
 	enum imx9_soc_voltage_mode voltage = VOLT_OVER_DRIVE;
 
-	if (is_imx93()) {
+	if (is_imx93() || is_imx91()) {
 		if (speed == 1700000000)
 			voltage = VOLT_OVER_DRIVE;
 		else if (speed == 1400000000)

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0+ */
 /*
- * Copyright 2019, 2021 NXP
+ * Copyright 2019, 2021, 2023 NXP
  */
 
 #ifndef __LS1028A_RDB_H
@@ -9,8 +9,6 @@
 #include "ls1028a_common.h"
 
 #define COUNTER_FREQUENCY_REAL		(get_board_sys_clk() / 4)
-
-#define CFG_SYS_RTC_BUS_NUM         0
 
 /* Store environment at top of flash */
 
@@ -49,10 +47,10 @@
 					CSOR_NOR_TRHZ_80)
 #endif
 
-/* SATA */
-#define SCSI_VEND_ID 0x1b4b
-#define SCSI_DEV_ID  0x9170
-#define CFG_SCSI_DEV_LIST {SCSI_VEND_ID, SCSI_DEV_ID}
+#define JAILHOUSE_ENV \
+	"jh_mmcboot=setenv dtb fsl-ls1028a-rdb-jailhouse.dtb;" \
+		"setenv othbootargs mem=1024MB kvm.enable_virt_at_load=false;" \
+		"run bootcmd \0"
 
 /* Initial environment variables */
 #ifndef SPL_NO_ENV
@@ -60,6 +58,10 @@
 #define CFG_EXTRA_ENV_SETTINGS		\
 	"board=ls1028ardb\0"			\
 	"hwconfig=fsl_ddr:bank_intlv=auto\0"	\
+	"fdtfile=fsl-ls1028a-rdb.dtb\0"         \
+	"image=Image\0"					\
+	"extra_bootargs=iommu.passthrough=1 arm-smmu.disable_bypass=0\0"	\
+	"othbootargs=video=1920x1080-32@60 cma=640M\0"    \
 	"ramdisk_addr=0x800000\0"		\
 	"ramdisk_size=0x2000000\0"		\
 	"bootm_size=0x10000000\0"		\
@@ -83,7 +85,9 @@
 	"kernelhdr_addr_sd=0x3000\0"		\
 	"kernelhdr_size_sd=0x20\0"		\
 	"console=ttyS0,115200\0"                \
+	"console_dbg=earlycon=uart8250,mmio,0x21c0500\0"		\
 	BOOTENV					\
+	JAILHOUSE_ENV			\
 	"boot_scripts=ls1028ardb_boot.scr\0"    \
 	"boot_script_hdr=hdr_ls1028ardb_bs.out\0"	\
 	"scan_dev_for_boot_part="               \

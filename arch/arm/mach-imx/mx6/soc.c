@@ -7,7 +7,6 @@
  * Copyright 2018-2021 NXP
  */
 
-#include <common.h>
 #include <env.h>
 #include <init.h>
 #include <linux/delay.h>
@@ -45,7 +44,7 @@ struct scu_regs {
 	u32	fpga_rev;
 };
 
-#if !defined(CONFIG_SPL_BUILD) && defined(CONFIG_IMX_THERMAL)
+#if !defined(CONFIG_XPL_BUILD) && defined(CONFIG_IMX_THERMAL)
 static const struct imx_thermal_plat imx6_thermal_plat = {
 	.regs = (void *)ANATOP_BASE_ADDR,
 	.fuse_bank = 1,
@@ -59,8 +58,13 @@ U_BOOT_DRVINFO(imx6_thermal) = {
 #endif
 
 #if defined(CONFIG_IMX_HAB)
-struct imx_sec_config_fuse_t const imx_sec_config_fuse = {
+struct imx_fuse const imx_sec_config_fuse = {
 	.bank = 0,
+	.word = 6,
+};
+
+struct imx_fuse const imx_field_return_fuse = {
+	.bank = 5,
 	.word = 6,
 };
 #endif
@@ -443,56 +447,6 @@ static void noc_setup(void)
 #endif
 
 #ifdef CONFIG_MX6SX
-void vadc_power_up(void)
-{
-	struct iomuxc *iomux = (struct iomuxc *)IOMUXC_BASE_ADDR;
-	u32 val;
-
-	/* csi0 */
-	val = readl(&iomux->gpr[5]);
-	val &= ~IMX6SX_GPR5_CSI1_MUX_CTRL_MASK,
-	val |= IMX6SX_GPR5_CSI1_MUX_CTRL_CVD;
-	writel(val, &iomux->gpr[5]);
-
-	/* Power on vadc analog
-	 * Power down vadc ext power */
-	val = readl(GPC_BASE_ADDR + 0);
-	val &= ~0x60000;
-	writel(val, GPC_BASE_ADDR + 0);
-
-	/* software reset afe  */
-	val = readl(&iomux->gpr[1]);
-	writel(val | 0x80000, &iomux->gpr[1]);
-
-	udelay(10*1000);
-
-	/* Release reset bit  */
-	writel(val & ~0x80000, &iomux->gpr[1]);
-
-	/* Power on vadc ext power */
-	val = readl(GPC_BASE_ADDR + 0);
-	val |= 0x40000;
-	writel(val, GPC_BASE_ADDR + 0);
-}
-
-void vadc_power_down(void)
-{
-	struct iomuxc *iomux = (struct iomuxc *)IOMUXC_BASE_ADDR;
-	u32 val;
-
-	/* Power down vadc ext power
-	 * Power off vadc analog */
-	val = readl(GPC_BASE_ADDR + 0);
-	val &= ~0x40000;
-	val |= 0x20000;
-	writel(val, GPC_BASE_ADDR + 0);
-
-	/* clean csi0 connect to vadc  */
-	val = readl(&iomux->gpr[5]);
-	val &= ~IMX6SX_GPR5_CSI1_MUX_CTRL_MASK,
-	writel(val, &iomux->gpr[5]);
-}
-
 void pcie_power_up(void)
 {
 	set_ldo_voltage(LDO_PU, 1100);	/* Set VDDPU to 1.1V */
@@ -679,8 +633,8 @@ int arch_initr_trap(void)
 	return 0;
 }
 
-#ifndef CONFIG_SYS_MMC_ENV_DEV
-#define CONFIG_SYS_MMC_ENV_DEV -1
+#ifndef CONFIG_ENV_MMC_DEVICE_INDEX
+#define CONFIG_ENV_MMC_DEVICE_INDEX -1
 #endif
 
 __weak int board_mmc_get_env_dev(int devno)
@@ -718,15 +672,15 @@ int mmc_get_env_dev(void)
 
 	/* If not boot from sd/mmc, use default value */
 	if (devno < 0)
-	    return env_get_ulong("mmcdev", 10, CONFIG_SYS_MMC_ENV_DEV);
+	    return env_get_ulong("mmcdev", 10, CONFIG_ENV_MMC_DEVICE_INDEX);
 
 	return board_mmc_get_env_dev(devno);
 }
 
-#ifdef CONFIG_SYS_MMC_ENV_PART
+#ifdef CONFIG_ENV_MMC_EMMC_HW_PARTITION
 __weak int board_mmc_get_env_part(int devno)
 {
-	return CONFIG_SYS_MMC_ENV_PART;
+	return CONFIG_ENV_MMC_EMMC_HW_PARTITION;
 }
 
 uint mmc_get_env_part(struct mmc *mmc)
@@ -735,7 +689,7 @@ uint mmc_get_env_part(struct mmc *mmc)
 
 	/* If not boot from sd/mmc, use default value */
 	if (devno < 0)
-		return CONFIG_SYS_MMC_ENV_PART;
+		return CONFIG_ENV_MMC_EMMC_HW_PARTITION;
 
 	return board_mmc_get_env_part(devno);
 }
@@ -765,7 +719,7 @@ void get_board_serial(struct tag_serialnr *serialnr)
 }
 #endif
 
-#ifndef CONFIG_SPL_BUILD
+#ifndef CONFIG_XPL_BUILD
 /*
  * cfg_val will be used for
  * Boot_cfg4[7:0]:Boot_cfg3[7:0]:Boot_cfg2[7:0]:Boot_cfg1[7:0]
@@ -785,6 +739,10 @@ const struct boot_mode soc_boot_modes[] = {
 	{"ecspi1:1",	MAKE_CFGVAL(0x30, 0x00, 0x00, 0x18)},
 	{"ecspi1:2",	MAKE_CFGVAL(0x30, 0x00, 0x00, 0x28)},
 	{"ecspi1:3",	MAKE_CFGVAL(0x30, 0x00, 0x00, 0x38)},
+	{"ecspi3:0",	MAKE_CFGVAL(0x30, 0x00, 0x00, 0x0a)},
+	{"ecspi3:1",	MAKE_CFGVAL(0x30, 0x00, 0x00, 0x1a)},
+	{"ecspi3:2",	MAKE_CFGVAL(0x30, 0x00, 0x00, 0x2a)},
+	{"ecspi3:3",	MAKE_CFGVAL(0x30, 0x00, 0x00, 0x3a)},
 	/* 4 bit bus width */
 	{"esdhc1",	MAKE_CFGVAL(0x40, 0x20, 0x00, 0x00)},
 	{"esdhc2",	MAKE_CFGVAL(0x40, 0x28, 0x00, 0x00)},
@@ -861,7 +819,7 @@ void set_wdog_reset(struct wdog_regs *wdog)
 
 void reset_misc(void)
 {
-#ifndef CONFIG_SPL_BUILD
+#ifndef CONFIG_XPL_BUILD
 #if defined(CONFIG_VIDEO_MXS) && !defined(CONFIG_VIDEO)
 	lcdif_power_down();
 #endif

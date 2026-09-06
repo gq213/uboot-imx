@@ -3,13 +3,12 @@
  * Common internal memory map for some Freescale SoCs
  *
  * Copyright 2014 Freescale Semiconductor, Inc.
- * Copyright 2018, 2021 NXP
+ * Copyright 2018, 2021, 2024 NXP
  */
 
 #ifndef __FSL_SEC_H
 #define __FSL_SEC_H
 
-#include <common.h>
 #include <asm/io.h>
 
 #ifdef CONFIG_SYS_FSL_SEC_LE
@@ -60,10 +59,16 @@ struct rng4tst {
 	u32 rtpkrrng;		/* poker range register */
 #ifdef CONFIG_MX6SX
 #define RTSDCTL_ENT_DLY		12000
+#define RTSDCTL_ENT_DLY_MAX	12000
+#elif CONFIG_IMX8ULP
+#define RTSDCTL_ENT_DLY		25000
+#define RTSDCTL_ENT_DLY_MAX	25000
+#define RTFRQMIN		5000
+#define RTFRQMAX		10000
 #else
 #define RTSDCTL_ENT_DLY		3200
-#endif
 #define RTSDCTL_ENT_DLY_MAX	12800
+#endif
 	union {
 		u32 rtpkrmax;	/* PRGM=1: poker max. limit register */
 		u32 rtpkrsq;	/* PRGM=0: poker square calc. result register */
@@ -87,7 +92,10 @@ struct rng4tst {
 #define RDSTA_MASK (RDSTA_PR(1) | RDSTA_PR(0) | RDSTA_IF(1) | RDSTA_IF(0))
 #define RDSTA_SKVN 0x40000000
 	u32 rdsta;		/*RNG DRNG Status Register*/
-	u32 rsvd2[15];
+	u32 rsvd2[10];
+#define OSC2_CTL_TRNG_ENT_CTL	1	/* TRNG_ENT_CTL(1-0) = 01 : dual oscillator mode */
+	u32 osc2_ctl;		/* RNG Oscillator 2 Control Register */
+	u32 rsvd3[4];
 };
 
 /* Version registers (Era 10+) */
@@ -397,6 +405,15 @@ int sec_init(void);
 
 u8 caam_get_era(void);
 
+int derive_blob_kek(u8 *bkek_buf, u8 *key_mod, u32 key_sz);
+
+int hwrng_generate(u8 *dst, u32 len);
+
+int aesecb_decrypt(u8 *key, u32 key_len, u8 *src, u8 *dst, u32 len);
+
+int tag_black_obj(u8 *black_obj, size_t black_obj_len, size_t key_len, size_t black_max_len);
+#endif
+
 /**
  * blob_decap() - Decapsulate the data from a blob
  * @key_mod:    - Key modifier address
@@ -428,14 +445,5 @@ int blob_decap(u8 *key_mod, u8 *src, u8 *dst, u32 len, u8 keycolor);
  * Returns zero on success, negative on error.
  */
 int blob_encap(u8 *key_mod, u8 *src, u8 *dst, u32 len, u8 keycolor);
-
-int derive_blob_kek(u8 *bkek_buf, u8 *key_mod, u32 key_sz);
-
-int hwrng_generate(u8 *dst, u32 len);
-
-int aesecb_decrypt(u8 *key, u32 key_len, u8 *src, u8 *dst, u32 len);
-
-int tag_black_obj(u8 *black_obj, size_t black_obj_len, size_t key_len, size_t black_max_len);
-#endif
 
 #endif /* __FSL_SEC_H */

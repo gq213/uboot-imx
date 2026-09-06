@@ -6,7 +6,7 @@
  * Command for encapsulating DEK blob
  */
 
-#include <common.h>
+#include <config.h>
 #include <command.h>
 #include <log.h>
 #include <malloc.h>
@@ -17,13 +17,14 @@
 #include <asm/arch/clock.h>
 #include <mapmem.h>
 #include <tee.h>
+#include <vsprintf.h>
 #ifdef CONFIG_IMX_SECO_DEK_ENCAP
-#include <asm/arch/sci/sci.h>
-#include <asm/mach-imx/image.h>
+#include <imx_container.h>
+#include <firmware/imx/sci/sci.h>
 #endif
 #ifdef CONFIG_IMX_ELE_DEK_ENCAP
+#include <imx_container.h>
 #include <asm/mach-imx/ele_api.h>
-#include <asm/mach-imx/image.h>
 #endif
 
 #include <cpu_func.h>
@@ -350,14 +351,14 @@ static int blob_encap_dek(u32 src_addr, u32 dst_addr, u32 len)
 		(void *)src_ptr, len / 8);
 	memcpy((void *)src_ptr, (void *)&hdr,
 	       sizeof(struct generate_key_blob_hdr));
-	
+
 	/* Flush the cache */
 	flush_dcache_range(src_addr, src_addr + in_size);
 	flush_dcache_range((ulong)dst_ptr, (ulong)(dst_ptr +
 			roundup(out_size, ARCH_DMA_MINALIGN)));
 
 	/* Call ELE */
-	if (ahab_generate_dek_blob(0x00, src_addr, dst_addr, out_size))
+	if (ele_generate_dek_blob(0x00, src_addr, dst_addr, out_size))
 		return -1;
 
 	/* Invalidate output buffer */
@@ -398,16 +399,9 @@ static int do_dek_blob(struct cmd_tbl *cmdtp, int flag, int argc,
 int generate_dek_blob(char *data, uint32_t *data_size)
 {
 	int ret = 0;
-	uint8_t *buf;
+	uint8_t *input_buf = NULL;
+	uint8_t *output_buf = NULL;
 	uint32_t out_data_size = BLOB_SIZE(*data_size) + DEK_BLOB_HDR_SIZE;
-
-	buf = malloc(out_data_size);
-	if(!buf)
-	{
-		printf("malloc failed!\n");
-		ret = -1;
-		goto exit;
-	}
 
 	if (!data || ((*data_size != 16) && (*data_size != 24) && (*data_size != 32))) {
 		printf("input_data or data_size invalid!\n");
@@ -415,19 +409,35 @@ int generate_dek_blob(char *data, uint32_t *data_size)
 		goto exit;
 	}
 
-	if (blob_encap_dek((u32)(unsigned long)data, (u32)(unsigned long)buf, *data_size * 8)) {
+#if CONFIG_ELE_SHARED_BUFFER
+	input_buf = (uint8_t *)(u64)CONFIG_ELE_SHARED_BUFFER;
+	output_buf = (uint8_t *)(u64)(CONFIG_ELE_SHARED_BUFFER + *data_size);
+	memcpy(input_buf, data, *data_size);
+#else
+	input_buf = data;
+	output_buf = malloc(out_data_size);
+	if(!output_buf)
+	{
+		printf("malloc failed!\n");
+		ret = -1;
+		goto exit;
+	}
+#endif
+	if (blob_encap_dek((u32)(unsigned long)input_buf, (u32)(unsigned long)output_buf, *data_size * 8)) {
 		printf("can not generate dek blob!\n");
 		ret = -1;
 		goto exit;
 	}
 
-	memcpy(data, buf, out_data_size);
+	memcpy(data, output_buf, out_data_size);
 
 	*data_size = out_data_size;
 
 exit:
-	if(buf)
-		free(buf);
+#if !CONFIG_ELE_SHARED_BUFFER
+	if(output_buf)
+		free(output_buf);
+#endif
 
 	return ret;
 }
@@ -435,10 +445,10 @@ exit:
 #endif /* CONFIG_ANDROID_SUPPORT || CONFIG_ANDROID_AUTO_SUPPORT */
 
 /***************************************************/
-static char dek_blob_help_text[] =
+U_BOOT_LONGHELP(dek_blob,
 	"src dst len            - Encapsulate and create blob of data\n"
 	"                         $len bits long at address $src and\n"
-	"                         store the result at address $dst.\n";
+	"                         store the result at address $dst.\n");
 
 U_BOOT_CMD(
 	dek_blob, 4, 1, do_dek_blob,

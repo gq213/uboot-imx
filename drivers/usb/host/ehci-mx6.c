@@ -6,7 +6,6 @@
  *
  */
 
-#include <common.h>
 #include <clk.h>
 #include <log.h>
 #include <usb.h>
@@ -276,10 +275,10 @@ static int mx6_init_after_reset(struct ehci_ctrl *dev)
 #if CONFIG_IS_ENABLED(DM_REGULATOR)
 	if (priv->vbus_supply) {
 		int ret;
-		ret = regulator_set_enable(priv->vbus_supply,
-					   (type == USB_INIT_DEVICE) ?
-					   false : true);
-		if (ret && ret != -ENOSYS) {
+		ret = regulator_set_enable_if_allowed(priv->vbus_supply,
+						      (type == USB_INIT_DEVICE) ?
+						      false : true);
+		if (ret) {
 			printf("Error enabling VBUS supply (ret=%i)\n", ret);
 			return ret;
 		}
@@ -351,7 +350,7 @@ static int ehci_usb_phy_mode(struct udevice *dev)
 			priv->init_type = USB_INIT_DEVICE;
 		else
 			priv->init_type = USB_INIT_HOST;
-	} else if (is_mx7() || is_imx8mm() || is_imx8mn() || is_imx93()) {
+	} else if (is_mx7() || is_imx8mm() || is_imx8mn() || is_imx9()) {
 		phy_status = (void __iomem *)(addr +
 					      USBNC_PHY_STATUS_OFFSET);
 		val = readl(phy_status);
@@ -499,8 +498,6 @@ static int ehci_mx6_phy_remove(struct ehci_mx6_priv_data *priv)
 		ret = clk_disable(&priv->phy_clk);
 		if (ret)
 			return ret;
-
-		clk_free(&priv->phy_clk);
 	}
 #endif
 
@@ -580,7 +577,7 @@ static int ehci_usb_probe(struct udevice *dev)
 #if !CONFIG_IS_ENABLED(PHY) || defined(CONFIG_IMX8)
 	ehci_mx6_phy_init(ehci, &priv->phy_data, priv->portnr);
 #else
-	ret = generic_setup_phy(dev, &priv->phy, 0);
+	ret = generic_setup_phy(dev, &priv->phy, 0, PHY_MODE_USB_HOST, 0);
 	if (ret)
 		goto err_clk;
 #endif
@@ -598,10 +595,10 @@ static int ehci_usb_probe(struct udevice *dev)
 
 #if CONFIG_IS_ENABLED(DM_REGULATOR)
 	if (priv->vbus_supply) {
-		ret = regulator_set_enable(priv->vbus_supply,
+		ret = regulator_set_enable_if_allowed(priv->vbus_supply,
 					   (priv->init_type == USB_INIT_DEVICE) ?
 					   false : true);
-		if (ret && ret != -ENOSYS) {
+		if (ret) {
 			printf("Error enabling VBUS supply (ret=%i)\n", ret);
 			goto err_phy;
 		}

@@ -2,3 +2,8 @@
 
 #include "rockchip-u-boot.dtsi"
 #include "rk3xxx-u-boot.dtsi"
+
+&gpio6 {
+	status = "disabled";
+};
+

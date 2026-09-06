@@ -76,6 +76,20 @@ SECTIONS
 	. = ALIGN(4);
 	__init_end = .;
 
+	. = ALIGN(4);
+	__rel_dyn_start = .;
+	.rela.dyn : {
+		*(.rela.dyn)
+	}
+	__rel_dyn_end = .;
+
+	.dynsym ALIGN(4) : {
+		__dyn_sym_start = .;
+		*(.dynsym)
+		__dyn_sym_end = .;
+		. = ALIGN(8);
+	}
+
 	_end = .;
 
 	__bss_start = .;
@@ -91,3 +105,5 @@ SECTIONS
 	__bss_end = . ;
 	PROVIDE (end = .);
 }
+
+ASSERT(_end % 8 == 0, "_end must be 8-byte aligned for device tree");

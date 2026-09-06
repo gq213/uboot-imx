@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0+
 /*
  * Copyright 2008-2014 Freescale Semiconductor, Inc.
- * Copyright 2018, 2021-2022 NXP
+ * Copyright 2018, 2021-2022, 2024 NXP
  *
  * Based on CAAM driver in drivers/crypto/caam in Linux
  */
 
-#include <common.h>
+#include <config.h>
 #include <cpu_func.h>
 #include <linux/kernel.h>
 #include <log.h>
@@ -671,8 +671,22 @@ static void kick_trng(u32 ent_delay, ccsr_sec_t *sec)
 	 * for the freq_mul and the limits of the interval are used to compute
 	 * rtfrqmin, rtfrqmax
 	 */
-	sec_out32(&rng->rtfreqmin, ent_delay >> 1);
-	sec_out32(&rng->rtfreqmax, ent_delay << 7);
+#if IS_ENABLED(CONFIG_IMX8ULP)
+		sec_out32(&rng->rtfreqmin, RTFRQMIN);
+		sec_out32(&rng->rtfreqmax, RTFRQMAX);
+		val = sec_in32(&rng->osc2_ctl);
+		/*
+		 * OSC2_CTL: Oscillator 2 Control Register
+		 * TRNG_ENT_CTL(1-0) = 00 : OSC1 default
+		 *                     01 : dual oscillator mode
+		 * setting the dual oscillator mode in OSC2_CTL
+		 */
+		val |= OSC2_CTL_TRNG_ENT_CTL;
+		sec_out32(&rng->osc2_ctl, val);
+#else
+		sec_out32(&rng->rtfreqmin, ent_delay >> 1);
+		sec_out32(&rng->rtfreqmax, ent_delay << 7);
+#endif
 
 	sec_out32(&rng->rtscmisc, (retries << 16) | lrun_max);
 	sec_out32(&rng->rtpkrmax, poker_max);
@@ -760,7 +774,7 @@ static int rng_init(uint8_t sec_idx, ccsr_sec_t *sec)
 		 */
 		if (!inst_handles) {
 			kick_trng(ent_delay, sec);
-			ent_delay += 400;
+			ent_delay = ent_delay * 2;
 		}
 		/*
 		 * if instantiate_rng(...) fails, the loop will rerun
@@ -772,11 +786,11 @@ static int rng_init(uint8_t sec_idx, ccsr_sec_t *sec)
 		ret = instantiate_rng(sec_idx, sec, gen_sk);
 		/*
 		 * entropy delay is calculated via self-test method.
-		 * self-test are run across different volatge, temp.
+		 * self-test are run across different voltage, temp.
 		 * if worst case value for ent_dly is identified,
 		 * loop can be skipped for that platform.
 		 */
-		if (IS_ENABLED(CONFIG_MX6SX))
+		if (IS_ENABLED(CONFIG_MX6SX) || IS_ENABLED(CONFIG_IMX8ULP))
 			break;
 
 	} while ((ret == -1) && (ent_delay < RTSDCTL_ENT_DLY_MAX));
@@ -788,13 +802,28 @@ static int rng_init(uint8_t sec_idx, ccsr_sec_t *sec)
 	 /* Enable RDB bit so that RNG works faster */
 	sec_setbits32(&sec->scfgr, SEC_SCFGR_RDBENABLE);
 
-	if (IS_ENABLED(CONFIG_SPL_BUILD) && IS_ENABLED(CONFIG_IMX8ULP)) {
+	if (IS_ENABLED(CONFIG_XPL_BUILD) && IS_ENABLED(CONFIG_IMX8ULP)) {
 		/* AESA DPAR Mask is reseeded from RNG DRNG State Handle 0 */
 		sec_setbits32(&sec->scfgr, SEC_SCFGR_RANDDPAR);
 	}
 
 	return ret;
 }
+
+#if CONFIG_IS_ENABLED(FSL_CAAM_JR_NTZ_ACCESS)
+static void jr_setown_non_trusted(ccsr_sec_t *sec)
+{
+	u32 jrown_ns;
+	int i;
+
+	/* Set ownership of job rings to non-TrustZone mode */
+	for (i = 0; i < ARRAY_SIZE(sec->jrliodnr); i++) {
+		jrown_ns = sec_in32(&sec->jrliodnr[i].ms);
+		jrown_ns |= JROWN_NS | JRMID_NS;
+		sec_out32(&sec->jrliodnr[i].ms, jrown_ns);
+	}
+}
+#endif
 
 int sec_init_idx(uint8_t sec_idx)
 {
@@ -821,7 +850,7 @@ int sec_init_idx(uint8_t sec_idx)
 
 	ccsr_sec_t *sec = caam->sec;
 	uint32_t mcr = sec_in32(&sec->mcfgr);
-#if defined(CONFIG_SPL_BUILD) && (defined(CONFIG_IMX8M) || defined(CONFIG_IMX8ULP))
+#if defined(CONFIG_XPL_BUILD) && (defined(CONFIG_IMX8M) || defined(CONFIG_IMX8ULP))
 	uint32_t jrdid_ms = 0;
 #endif
 #ifdef CONFIG_FSL_CORENET
@@ -856,14 +885,14 @@ int sec_init_idx(uint8_t sec_idx)
 #ifdef CONFIG_IMX8ULP
 	sec_reset();
 #endif
-#if defined(CONFIG_SPL_BUILD) && (defined(CONFIG_IMX8M) || defined(CONFIG_IMX8ULP))
+#if defined(CONFIG_XPL_BUILD) && (defined(CONFIG_IMX8M) || defined(CONFIG_IMX8ULP))
 	jrdid_ms = JRDID_MS_TZ_OWN | JRDID_MS_PRIM_TZ | JRDID_MS_PRIM_DID;
 	sec_out32(&sec->jrliodnr[caam->jrid].ms, jrdid_ms);
 #endif
 	jr_reset();
 
 #ifdef CONFIG_FSL_CORENET
-#ifdef CONFIG_SPL_BUILD
+#ifdef CONFIG_XPL_BUILD
 	/*
 	 * For SPL Build, Set the Liodns in SEC JR0 for
 	 * creating PAMU entries corresponding to these.
@@ -887,6 +916,10 @@ int sec_init_idx(uint8_t sec_idx)
 #if CONFIG_IS_ENABLED(OF_CONTROL)
 init:
 #endif
+#if CONFIG_IS_ENABLED(FSL_CAAM_JR_NTZ_ACCESS)
+	jr_setown_non_trusted(sec);
+#endif
+
 	ret = jr_init(sec_idx, caam);
 	if (ret < 0) {
 		printf("SEC%u:  initialization failed\n", sec_idx);
@@ -922,13 +955,13 @@ init:
 
 		printf("SEC%u:  RNG instantiated\n", sec_idx);
 	}
-#if CONFIG_IS_ENABLED(OF_CONTROL)
+
 	if (CONFIG_IS_ENABLED(DM_RNG)) {
 		ret = device_bind_driver(NULL, "caam-rng", "caam-rng", NULL);
 		if (ret)
 			printf("Couldn't bind rng driver (%d)\n", ret);
 	}
-#endif
+
 	return ret;
 }
 

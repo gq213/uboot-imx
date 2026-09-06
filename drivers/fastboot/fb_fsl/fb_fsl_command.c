@@ -19,6 +19,7 @@
 #include <asm/arch/sys_proto.h>
 #include <asm/setup.h>
 #include <env.h>
+#include <linux/delay.h>
 #ifdef CONFIG_ANDROID_RECOVERY
 #include <recovery.h>
 #endif
@@ -62,7 +63,7 @@
 /**
  * fastboot_bytes_received - number of bytes received in the current download
  */
-static u32 fastboot_bytes_received;
+u32 fastboot_bytes_received;
 
 /**
  * fastboot_bytes_expected - number of bytes expected in the current download
@@ -76,6 +77,9 @@ static void enable_fastboot_command(void)
 	char fastboot_command[32] = {0};
 	strncpy(fastboot_command, FASTBOOT_BCB_CMD, 31);
 	bcb_write_command(fastboot_command);
+
+	/* Add some delay to workaround the eMMC data lost issue on FRDM board. */
+	mdelay(100);
 #endif
 }
 
@@ -89,6 +93,9 @@ static void enable_recovery_fastboot(void)
 	bcb_write_command(msg);
 	strncpy(msg, RECOVERY_FASTBOOT_ARG, 31);
 	bcb_write_recovery_opt(msg);
+
+	/* Add some delay to workaround the eMMC data lost issue on FRDM board. */
+	mdelay(100);
 #endif
 }
 #endif
@@ -197,6 +204,30 @@ static void reboot_bootloader(char *cmd_parameter, char *response)
 		fastboot_okay(NULL, response);
 }
 
+bool endswith(char* s, char* subs) {
+	if (!s || !subs)
+		return false;
+	uint32_t len = strlen(s);
+	uint32_t sublen = strlen(subs);
+	if (len < sublen) {
+		return false;
+	}
+	if (strncmp(s + len - sublen, subs, sublen)) {
+		return false;
+	}
+        return true;
+}
+
+bool is_command(char *s, char *subs) {
+	if (!s || !subs)
+		return false;
+
+	if (strstr(s, subs))
+		return true;
+	else
+		return false;
+}
+
 #ifdef CONFIG_ANDROID_RECOVERY
 /**
  * reboot_fastboot() - Sets reboot fastboot flag.
@@ -214,20 +245,6 @@ static void reboot_fastboot(char *cmd_parameter, char *response)
 		fastboot_okay(NULL, response);
 }
 #endif
-
-bool endswith(char* s, char* subs) {
-	if (!s || !subs)
-		return false;
-	uint32_t len = strlen(s);
-	uint32_t sublen = strlen(subs);
-	if (len < sublen) {
-		return false;
-	}
-	if (strncmp(s + len - sublen, subs, sublen)) {
-		return false;
-	}
-	return true;
-}
 
 static void send(char *response, const char *buffer, unsigned int buffer_size)
 {
@@ -256,15 +273,17 @@ static void upload(char *cmd_parameter, char *response)
 	#if CONFIG_IS_ENABLED(IMX_SNPS_DDR_PHY_QB_GEN)
 	if (endswith(cmd_parameter, "snps-ddr-phy-qb")) {
 		struct ddrphy_qb_state *qb_state;
+	#if CONFIG_IS_ENABLED(IMX93)
 		uint32_t crc;
-
+	#endif
 		qb_state = (struct ddrphy_qb_state *)CONFIG_SAVED_QB_STATE_BASE;
+	#if CONFIG_IS_ENABLED(IMX93)
 		crc = crc32(0, (void *)&(qb_state->flags), DDRPHY_QB_STATE_SIZE);
 
 		if (crc != qb_state->crc)
 			log_err("DDRPHY TD CRC error SPL->U-Boot: spl=0x%08x, uboot=0x%08x\n",
 				qb_state->crc, crc);
-
+	#endif
 		send(response, (const char *)qb_state, sizeof(struct ddrphy_qb_state));
 		return;
 	}
@@ -402,7 +421,7 @@ static int partition_table_valid(void)
 	return (status == 0);
 }
 
-static void wipe_all_userdata(void)
+void wipe_all_userdata(void)
 {
 	char response[FASTBOOT_RESPONSE_LEN];
 
@@ -512,7 +531,7 @@ static bool erase_uboot_env(void) {
 		return env_erase() ? false : true;
 }
 
-static void flashing(char *cmd, char *response)
+void flashing(char *cmd, char *response)
 {
 	FbLockState status;
 	FbLockEnableResult result;
@@ -740,6 +759,14 @@ static void flashing(char *cmd, char *response)
 			printf("Provision firmware encrypt key successfully!\n");
 			strcpy(response, "OKAY");
 		}
+	} else if (endswith(cmd, FASTBOOT_SRM_PROVISION)) {
+		if (hwcrypto_provision_srm(fastboot_buf_addr, fastboot_bytes_received)) {
+			printf("ERROR provision srm failed!\n");
+			strcpy(response, "FAILInternal error!");
+		} else {
+			printf("Provision srm successfully!\n");
+			strcpy(response, "OKAY");
+		}
 	}
 #ifdef CONFIG_IMX8M
 	else if (endswith(cmd, FASTBOOT_GENERATE_DEK_BLOB)) {
@@ -835,6 +862,15 @@ static void flashing(char *cmd, char *response)
 		else
 			strcpy(response, "OKAY");
 	}
+#ifdef CONFIG_IMX_ANDROID_GBL
+	else if (endswith(cmd, FASTBOOT_SET_GBL_PUBLIC_KEY)) {
+		if (avb_set_gbl_public_key(fastboot_buf_addr,
+					fastboot_bytes_received))
+			strcpy(response, "FAILcan't set gbl public key!");
+		else
+			strcpy(response, "OKAY");
+	}
+#endif
 #endif /* !CONFIG_AVB_ATX */
 #endif /* CONFIG_IMX_TRUSTY_OS */
 	else if (endswith(cmd, ERASE_UBOOT_ENV)) {
@@ -886,16 +922,37 @@ static void flashing(char *cmd, char *response)
 			printf("flashing get_unlock_ability fail!\n");
 			strcpy(response, "FAILget unlock ability failed.");
 		}
+#ifdef CONFIG_INCLUDE_DTB_TO_VENDOR_BOOT
+	} else if (is_command(cmd, "set-fdt-name")) {
+		char *fdt_name = strstr(cmd, "set-fdt-name") + strlen("set-fdt-name");
+		if (fdt_name[0] != '=' || strlen(fdt_name) == 1) {
+			printf("empty fdt_name provided!\n");
+			strcpy(response, "FAILWrong fdt_name!");
+		} else {
+			/* skip the "=" */
+			fdt_name = fdt_name + 1;
+			if (env_set("fdt_name", fdt_name) || env_save()) {
+				printf("Can't set and save fdt_name!\n");
+				strcpy(response, "FAILCan't set fdt_name!");
+			} else {
+				printf("setting the fdt_name to: %s\n", fdt_name);
+				strcpy(response, "OKAY");
+			}
+		}
+#endif
 	} else {
 		printf("Unknown flashing command:%s\n", cmd);
 		strcpy(response, "FAILcommand not defined");
 	}
+
+#ifndef CONFIG_IMX_ANDROID_GBL
 	fastboot_tx_write_more(response);
 
 	/* Must call fastboot_none_resp before returning from the dispatch function
 	 *  which uses fastboot_tx_write_more
 	 */
 	fastboot_none_resp(response);
+#endif
 }
 #endif /* CONFIG_FASTBOOT_LOCK */
 
@@ -1078,7 +1135,7 @@ static void flash(char *cmd, char *response)
 #endif
 }
 
-static void erase(char *cmd, char *response)
+void erase(char *cmd, char *response)
 {
 	if (!cmd) {
 		pr_err("missing partition name");
@@ -1342,4 +1399,10 @@ int fastboot_handle_command(char *cmd_string, char *response)
 	pr_err("command %s not recognized.\n", cmd_string);
 	fastboot_fail("unrecognized command", response);
 	return -1;
+}
+
+void fastboot_multiresponse(int cmd, char *response)
+{
+	pr_err("Unknown multiresponse command %d\n", cmd);
+	fastboot_fail("Unknown multiresponse command", response);
 }

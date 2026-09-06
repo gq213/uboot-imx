@@ -10,9 +10,16 @@
  * Based on upstream Linux kernel driver:
  * pci-imx6.c:		Sean Cross <xobs@kosagi.com>
  * pcie-designware.c:	Jingoo Han <jg1.han@samsung.com>
+ *
+ * This is a legacy PCIe iMX driver kept to support older iMX6 SoCs. It is
+ * rather tied to quite old port of pcie-designware driver from Linux which
+ * suffices only iMX6 specific needs. But now we have modern PCIe iMX driver
+ * (drivers/pci/pcie_dw_imx.c) utilizing all the common DWC specific bits from
+ * (drivers/pci/pcie_dw_common.*). So you are encouraged to add any further iMX
+ * SoC support there or even better if you posses older iMX6 SoCs then switch
+ * those too in order to have a single modern PCIe iMX driver.
  */
 
-#include <common.h>
 #include <init.h>
 #include <log.h>
 #include <malloc.h>
@@ -1460,7 +1467,7 @@ static int imx_pcie_dm_probe(struct udevice *dev)
 		priv->vpcie = NULL;
 		dev_dbg(dev, "no vpcie supply\n");
 	} else {
-		ret = regulator_set_enable(priv->vpcie, true);
+		ret = regulator_set_enable_if_allowed(priv->vpcie, true);
 		if (ret) {
 			dev_err(dev, "fail to enable vpcie supply\n");
 			return ret;
@@ -1615,7 +1622,7 @@ static int imx_pcie_of_to_plat(struct udevice *dev)
 	int ret;
 	struct resource cfg_res;
 
-	priv->dbi_base = (void __iomem *)devfdt_get_addr_index(dev, 0);
+	priv->dbi_base = devfdt_get_addr_index_ptr(dev, 0);
 	if (!priv->dbi_base)
 		return -EINVAL;
 

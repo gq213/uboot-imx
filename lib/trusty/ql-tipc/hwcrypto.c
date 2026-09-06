@@ -28,7 +28,7 @@
 #include <trusty/trusty_ipc.h>
 #include <trusty/util.h>
 #include <memalign.h>
-#include "common.h"
+#include <config.h>
 #include <cpu_func.h>
 #include <hang.h>
 #include <trusty/keymaster_serializable.h>
@@ -339,6 +339,7 @@ int hwcrypto_gen_dek_blob(char *data, uint32_t *data_size)
 {
     uint8_t *req = NULL, *resp = NULL, *tmp = NULL;
     uint32_t out_data_size;
+    int rc = 0;
 
     /* sanity check */
     if (!data || ((*data_size != 16) && (*data_size != 24) && (*data_size != 32))) {
@@ -360,7 +361,7 @@ int hwcrypto_gen_dek_blob(char *data, uint32_t *data_size)
         goto exit;
     }
 
-    int rc = hwcrypto_do_tipc(HWCRYPTO_GEN_DEK_BLOB, (void*)req,
+    rc = hwcrypto_do_tipc(HWCRYPTO_GEN_DEK_BLOB, (void*)req,
                               *data_size + sizeof(data_size), resp, &out_data_size);
     if (!rc) {
         memcpy(data, resp, out_data_size);
@@ -518,6 +519,34 @@ int hwcrypto_provision_firmware_encrypt_key(const char *data, uint32_t data_size
     return rc;
 }
 
+int hwcrypto_provision_srm(const char *data, uint32_t data_size)
+{
+    uint8_t *req = NULL;
+    /* sanity check */
+    if (!data || !data_size)
+        return TRUSTY_ERR_INVALID_ARGS;
+
+    /* serialize the request */
+    req = trusty_calloc(data_size + sizeof(data_size), 1);
+    if (!req) {
+        return TRUSTY_ERR_NO_MEMORY;
+    }
+    append_sized_buf_to_buf(req, (uint8_t *)data, data_size);
+
+    int rc = hwcrypto_do_tipc(HWCRYPTO_PROVISION_SRM, (void*)req,
+                              data_size + sizeof(data_size), NULL, 0);
+    if (req)
+        trusty_free(req);
+
+    return rc;
+}
+
+int hwcrypto_load_srm(void)
+{
+    int rc = hwcrypto_do_tipc(HWCRYPTO_LOAD_SRM, NULL, 0, NULL, 0);
+    return rc;
+}
+
 int hwcrypto_get_dek_blob(char *data, uint32_t *data_size, enum dek_blob_part part)
 {
     uint32_t dek_blob_size = 0, tmp = 0;
@@ -535,9 +564,6 @@ int hwcrypto_get_dek_blob(char *data, uint32_t *data_size, enum dek_blob_part pa
         rc = hwcrypto_do_tipc(HWCRYPTO_GET_BOOTLOADER_DEK_BLOB_SIZE, NULL,
                               0, &dek_blob_size, &tmp);
         break;
-    default:
-        trusty_error("Wrong input parameters!\n");
-        return TRUSTY_ERR_INVALID_ARGS;
     }
 
     if(rc) {
@@ -560,9 +586,6 @@ int hwcrypto_get_dek_blob(char *data, uint32_t *data_size, enum dek_blob_part pa
         rc = hwcrypto_do_tipc(HWCRYPTO_GET_BOOTLOADER_DEK_BLOB, NULL,
                               0, resp, &dek_blob_size);
         break;
-    default:
-        trusty_error("Wrong input parameters!\n");
-        goto exit;
     }
 
     if (!rc) {

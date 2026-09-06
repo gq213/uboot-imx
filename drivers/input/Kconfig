@@ -48,12 +48,18 @@ config APPLE_SPI_KEYB
 
 config BUTTON_KEYBOARD
 	bool "Buttons as keyboard"
-	depends on BUTTON_GPIO
 	depends on DM_KEYBOARD
+	select BUTTON_GPIO
 	help
 	  Enable support for mapping buttons to keycode events. Use linux,code button driver
 	  dt node to define button-event mapping.
 	  For example, an arrows and enter may be implemented to navigate boot menu.
+
+config CPCAP_POWER_BUTTON
+	bool "Enable power button of CPCAP PMIC support"
+	depends on DM_KEYBOARD && DM_PMIC_CPCAP
+	help
+	  Enable support for a dedicated power button of the CPCAP PMIC.
 
 config CROS_EC_KEYB
 	bool "Enable Chrome OS EC keyboard support"
@@ -92,6 +98,7 @@ config I8042_KEYB
 
 config TEGRA_KEYBOARD
 	bool "NVIDIA Tegra internal matrix keyboard controller support"
+	depends on ARCH_TEGRA
 	help
 	  A matrix keyboard connected directly to the internal keyboard
 	  controller on Tegra SoCs.
