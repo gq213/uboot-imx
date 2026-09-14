@@ -8,6 +8,11 @@
 / {
 	model = "NXP i.MX8MPlus gq board";
 	compatible = "fsl,imx8mp-gq", "fsl,imx8mp";
+
+	chosen {
+		bootargs = "console=ttymxc0,115200 earlycon=ec_imx6q,0x30860000,115200";
+		stdout-path = &uart1;
+	};
 };
 
 &{/gpio-leds} {
@@ -304,4 +309,25 @@
 			MX8MP_IOMUXC_SAI1_MCLK__GPIO4_IO20	0x140
 		>;
 	};
+
+	pinctrl_uart1: uart1grp {
+		fsl,pins = <
+			MX8MP_IOMUXC_UART1_RXD__UART1_DCE_RX	0x140
+			MX8MP_IOMUXC_UART1_TXD__UART1_DCE_TX	0x140
+		>;
+	};
+};
+
+&uart1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_uart1>;
+	status = "okay";
+};
+
+&pinctrl_uart1 {
+	bootph-pre-ram;
+};
+
+&uart1 {
+	bootph-pre-ram;
 };
